@@ -417,18 +417,18 @@ pub fn decode_literals_4stream_into(
     }
 
     let regen_size = output.len();
-    let seg_size = (regen_size + 3) / 4;
-    // Sanity: first 3 segments are exactly `seg_size`; the last is the
-    // remainder. Any degenerate `regen_size < 4` hits the guarded
-    // `saturating_sub` path below and the interleaved loop degrades to
-    // its tail.
-    let last_size = regen_size.saturating_sub(seg_size.saturating_mul(3));
-    // Short-regen guard: if seg_size == 0 the output is tiny — fall back
-    // to a single-stream-per-stream tail-only decode.
-    if seg_size == 0 {
-        // Nothing to do; output is empty or near-empty.
-        return Ok(());
+    // Like C zstd (`MIN_LITERALS_FOR_4_STREAMS`), reject 4-stream literals
+    // shorter than 6 bytes. Below that the split doesn't add up: for 1, 2
+    // and 5 bytes the first three `seg_size` segments alone run past the
+    // output (e.g. 2 bytes -> segments of 1, 1, 1 and 0), so the decode
+    // loops below would index out of bounds.
+    if regen_size < 6 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "zstd: too few literals for 4-stream Huffman"));
     }
+    let seg_size = (regen_size + 3) / 4;
+    // The first 3 segments are exactly `seg_size`; the last is the
+    // remainder, which `regen_size >= 6` keeps non-negative.
+    let last_size = regen_size - seg_size * 3;
 
     let mut r1 = ReverseBitReader::new(&s_data[..s1_end])?;
     let mut r2 = ReverseBitReader::new(&s_data[s1_end..s2_end])?;

@@ -269,3 +269,40 @@ fn our_roundtrip_long_literal_run_then_match() {
         );
     }
 }
+
+/// A compressed block whose 4-stream Huffman literals section declares
+/// `regen` (< 6) literals. C zstd rejects these (`MIN_LITERALS_FOR_4_STREAMS`);
+/// for 1, 2 and 5 literals the 4-way split used to index past the literals
+/// buffer and panic.
+fn four_stream_literals_frame(regen: u8) -> Vec<u8> {
+    // Huffman tree, direct weights: 2 symbols of weight 1.
+    let mut lit = vec![0x80, 0x10];
+    // Jump table (1-byte streams 1-3) and 4 one-byte streams.
+    lit.extend_from_slice(&[1, 0, 1, 0, 1, 0, 0xff, 0xff, 0xff, 0xff]);
+    // Compressed literals, size format 1 (4 streams, 10-bit sizes).
+    let hdr = 2 | (1 << 2) | ((regen as u32) << 4) | ((lit.len() as u32) << 14);
+    let mut body = hdr.to_le_bytes()[..3].to_vec();
+    body.extend_from_slice(&lit);
+    body.push(0); // no sequences
+    // Last block, compressed.
+    let bh = 1 | (2 << 1) | ((body.len() as u32) << 3);
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x20, regen];
+    frame.extend_from_slice(&bh.to_le_bytes()[..3]);
+    frame.extend_from_slice(&body);
+    frame
+}
+
+#[test]
+fn four_stream_literals_too_short_is_an_error() {
+    // 1, 2 and 5 used to panic; 0, 3 and 4 were accepted.
+    for regen in [1, 2, 5, 0, 3, 4] {
+        let frame = four_stream_literals_frame(regen);
+        let mut out = Vec::new();
+        assert!(
+            libcramjam::zstd::decompress(&mut Cursor::new(&frame), &mut out).is_err(),
+            "regen={regen}"
+        );
+        let mut dec = zstd::stream::read::Decoder::new(&frame[..]).unwrap();
+        assert!(dec.read_to_end(&mut Vec::new()).is_err(), "C accepted regen={regen}");
+    }
+}
